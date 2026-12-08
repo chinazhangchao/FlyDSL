@@ -437,7 +437,7 @@ setup(
             "*.pyi",
         ],
     },
-    install_requires=_load_requirements(),
+    install_requires=_load_requirements() + ['numpy; sys_platform == "win32"'],
     cmdclass=({"bdist_wheel": bdist_wheel} if bdist_wheel is not None else {}),
     distclass=BinaryDistribution,
 )

@@ -7,7 +7,7 @@
 # from ROCM_PATH.
 #
 #   powershell -ExecutionPolicy Bypass -File scripts\windows\build_windows.ps1 [-MlirPath <mlir_install>]
-#       [-BuildDir <dir>] [-Python <python.exe>] [-ClangCl <clang-cl.exe>] [-Jobs <n>]
+#       [-BuildDir <dir>] [-Python <python.exe>] [-ClangCl <clang-cl.exe>] [-BitcodeDir <dir>] [-Jobs <n>]
 #
 # MlirPath, BuildDir and Python default to MLIR_PATH, FLY_BUILD_DIR (else
 # build-fly) and PYTHON_EXECUTABLE (else python on PATH), like build.sh.
@@ -16,6 +16,7 @@ param(
     [string]$BuildDir = $env:FLY_BUILD_DIR,
     [string]$Python = $env:PYTHON_EXECUTABLE,
     [string]$ClangCl,
+    [string]$BitcodeDir,
     [int]$Jobs = [Environment]::ProcessorCount
 )
 $ErrorActionPreference = 'Stop'
@@ -38,9 +39,10 @@ if (-not (Test-Path "$repo\thirdparty\dlpack\include\dlpack\dlpack.h")) {
     Invoke-Native 'git submodule update' { git -C $repo submodule update --init --recursive }
 }
 
-$vs = Enter-MsvcEnvironment
-$ClangCl = Resolve-ClangCl $ClangCl $vs
 $Python = Resolve-Python $Python
+$arch = Get-PythonArchitecture $Python
+$vs = Enter-MsvcEnvironment $arch
+$ClangCl = Resolve-ClangCl $ClangCl $vs $arch
 $nanobindDir = Get-NanobindDir $Python
 
 # lib/Runtime/ROCm/CMakeLists.txt finds HIP through ROCM_PATH or `rocm-sdk path
@@ -49,7 +51,7 @@ $nanobindDir = Get-NanobindDir $Python
 $scripts = @(Invoke-Native 'Locating Python scripts' {
         & $Python -c "import sysconfig; print(sysconfig.get_path('scripts'))" })[-1]
 $env:PATH = "$scripts;$env:PATH"
-if (-not $env:ROCM_PATH) {
+if ($arch -ne 'arm64' -and -not $env:ROCM_PATH) {
     if (-not (Test-Path "$scripts\rocm-sdk.exe")) {
         throw ("No ROCm SDK in $Python. Install TheRock's rocm[libraries,devel] into it " +
             '(pip install --index-url <TheRock index for your GPU> "rocm[libraries,devel]"), or set ROCM_PATH')
@@ -69,6 +71,12 @@ $cmakeArgs = @(
     # (/Ob1) makes FlyPythonCAPI.dll 241 MB instead of 175 MB.
     '-DCMAKE_BUILD_TYPE=Release'
 )
+if ($arch -eq 'arm64') {
+    # There is no native Windows ARM64 HIP SDK. Keep the ROCDL compiler and
+    # in-process HSACO linker, but do not build either HIP host runtime.
+    $cmakeArgs += '-DFLYDSL_BUILD_ROCM_RUNTIME=OFF'
+}
+if ($BitcodeDir) { $cmakeArgs += "-DFLYDSL_ROCM_BITCODE_DIR=$BitcodeDir" }
 Invoke-Native 'FlyDSL configure' { cmake @cmakeArgs }
 Invoke-Native 'FlyDSL build' { cmake --build $BuildDir -j $Jobs }
 

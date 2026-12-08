@@ -140,13 +140,20 @@ Use a separate `FLY_BUILD_DIR` for each Python version to avoid reusing old bind
 
 ### Build on Windows
 
+The nightly and PyPI pipelines build native Windows wheels for x64 (CPython
+3.10–3.14) and ARM64 (3.11–3.14). Both can compile AMDGPU code objects without
+a GPU. On ARM64, set `FLYDSL_GPU_ARCH` to the target (for example `gfx942`) and
+use `flydsl.compiler.compile(..., compile_only=True).binaries()`. The ARM64
+wheel does not include HIP execution or host AOT export: AMD's Windows HIP
+SDK is x64-only. On x64, GPU execution requires the matching ROCm SDK and driver.
+
 Prerequisites:
 
-- Visual Studio 2022 with the C++ tools and the C++ Clang tools, or pass
+- Visual Studio with the C++ tools for your Python architecture and the C++ Clang tools, or pass
   `-ClangCl <path to clang-cl.exe>` to both scripts.
 - CMake 3.20+, Ninja and Git on `PATH`.
 - 64-bit Python 3.10+ in a venv with `setuptools` and `wheel`.
-- In that venv, TheRock wheels for your GPU family
+- For x64, TheRock wheels for your GPU family in that venv
   (`--index-url https://rocm.nightlies.amd.com/v2/gfx120X-all/`): `torch` first, then
   the matching `rocm[libraries,devel]==<rocm_sdk.__version__>`, then `rocm-sdk init`.
 
@@ -156,8 +163,11 @@ powershell -ExecutionPolicy Bypass -File scripts\windows\build_windows.ps1 -Pyth
 $env:FLY_BUILD_DIR = "$PWD\build-fly"; .venv\Scripts\python setup.py bdist_wheel
 ```
 
+For an ARM64 source build, pass `-BitcodeDir <amdgcn\bitcode>` to
+`build_windows.ps1` to bundle the ROCm device libraries. CI takes these
+GPU-target files from the same manylinux build, not from an x64 HIP runtime.
 Without a torch that sees the GPU, set `FLYDSL_GPU_ARCH` (for example `gfx1201`).
-AOT export (`export_to_c`) writes a COFF `.obj`; link it with `amdhip64.lib`
+On x64, AOT export (`export_to_c`) writes a COFF `.obj`; link it with `amdhip64.lib`
 (see [docs/api/compiler.rst](docs/api/compiler.rst)).
 
 ### Run tests

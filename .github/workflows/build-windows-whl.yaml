@@ -1,0 +1,128 @@
+name: Build Windows Wheels
+
+on:
+  workflow_call:
+    inputs:
+      package_version:
+        description: Exact version from the manylinux build, including nightly or tag overrides
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  llvm:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-11-arm]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        id: python
+        with:
+          python-version: '3.13'
+          architecture: ${{ matrix.os == 'windows-11-arm' && 'arm64' || 'x64' }}
+
+      - uses: actions/cache@v4
+        id: mlir
+        with:
+          path: mlir.tgz
+          key: mlir-${{ matrix.os }}-${{ steps.python.outputs.python-version }}-${{ hashFiles('thirdparty/llvm-build-info.json', 'thirdparty/llvm-extensions/**', 'thirdparty/llvm-windows/**', 'scripts/windows/build_llvm_windows.ps1', 'scripts/windows/toolchain_windows.ps1') }}
+
+      - name: Build patched LLVM, MLIR and LLD
+        if: steps.mlir.outputs.cache-hit != 'true'
+        run: |
+          $prefix = "$env:RUNNER_TEMP\mlir"
+          .\scripts\windows\build_llvm_windows.ps1 -SourceDir "$env:RUNNER_TEMP\llvm" -InstallDir $prefix -ClangCl (Get-Command clang-cl.exe).Source
+          tar -czf mlir.tgz -C $prefix .
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mlir-${{ matrix.os }}
+          path: mlir.tgz
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 1
+
+  wheel:
+    needs: llvm
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-11-arm]
+        python: ['3.10', '3.11', '3.12', '3.13', '3.14']
+        exclude:
+          # CPython does not distribute a native Windows ARM64 3.10.
+          - os: windows-11-arm
+            python: '3.10'
+    runs-on: ${{ matrix.os }}
+    env:
+      FLYDSL_PACKAGE_VERSION_OVERRIDE: ${{ inputs.package_version }}
+      MLIR_PATH: ${{ github.workspace }}\mlir
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          architecture: ${{ matrix.os == 'windows-11-arm' && 'arm64' || 'x64' }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: mlir-${{ matrix.os }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: flydsl-device-bitcode
+          path: device-bitcode
+
+      - name: Prepare build dependencies
+        run: |
+          New-Item -ItemType Directory $env:MLIR_PATH | Out-Null
+          tar -xf mlir.tgz -C $env:MLIR_PATH
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Remove-Item mlir.tgz
+          python -m pip install setuptools wheel numpy nanobind==2.12.0
+
+      - name: Install x64 HIP development SDK
+        if: matrix.os == 'windows-2022'
+        run: |
+          $env:PIP_EXTRA_INDEX_URL = 'https://rocm.nightlies.amd.com/v2/gfx120X-all/'
+          python -m pip install --no-cache-dir 'rocm[devel]==7.14.0a20260612'
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m rocm_sdk init
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $root = python -m rocm_sdk path --root
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          "ROCM_PATH=$root" >> $env:GITHUB_ENV
+
+      - name: Build the native wheel
+        run: |
+          $python = (Get-Command python.exe).Source
+          .\scripts\windows\build_windows.ps1 -Python $python -BitcodeDir "$PWD\device-bitcode" -ClangCl (Get-Command clang-cl.exe).Source
+          $env:FLY_REBUILD = '0'
+          & $python setup.py bdist_wheel
+
+      - name: Install and smoke-test the release wheel
+        env:
+          FLYDSL_GPU_ARCH: gfx942
+        run: |
+          $abi = 'cp' + '${{ matrix.python }}'.Replace('.', '')
+          $platform = '${{ matrix.os == 'windows-11-arm' && 'win_arm64' || 'win_amd64' }}'
+          $name = "flydsl-$env:FLYDSL_PACKAGE_VERSION_OVERRIDE-$abi-$abi-$platform.whl"
+          $wheel = Get-Item -LiteralPath "dist\$name"
+          python -m venv "$env:RUNNER_TEMP\smoke"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $python = "$env:RUNNER_TEMP\smoke\Scripts\python.exe"
+          & $python -m pip install $wheel.FullName
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & $python -I .github\scripts\smoke_windows_wheel.py
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: flydsl-wheels-${{ matrix.os }}-cp${{ matrix.python }}
+          path: dist/*.whl
+          if-no-files-found: error
+          retention-days: 3

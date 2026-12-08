@@ -9,8 +9,6 @@ import threading
 import warnings
 from typing import Callable, Dict, List, Optional, Tuple, Type, get_origin
 
-import torch
-
 from .._mlir import ir
 from .._mlir._mlir_libs._mlirDialectsFly import DLTensorAdaptor, MemRefType
 from .._mlir.extras import types as T
@@ -28,6 +26,13 @@ from ..expr.typing import (
     address_space_from_attr,
 )
 from .protocol import DslType, JitArgument
+
+try:
+    import torch
+except ModuleNotFoundError as exc:
+    if exc.name != "torch":
+        raise
+    torch = None
 
 _RESOLVE_SIG_WARNED = set()
 
@@ -512,42 +517,44 @@ class DLTensorJitArg(MemRefJitArg):
         return [(ctypes.c_void_p, ptr_fill), (plan.buf_ctype, ns["fill"])]
 
 
-_TORCH_DTYPE_TO_MLIR_BUILDER = {
-    torch.float16: T.f16,
-    torch.bfloat16: T.bf16,
-    torch.float32: T.f32,
-    torch.float64: T.f64,
-    torch.bool: lambda: ir.IntegerType.get_signless(1),
-    torch.uint8: lambda: ir.IntegerType.get_signless(8),
-    torch.int8: lambda: ir.IntegerType.get_signless(8),
-    torch.int16: lambda: ir.IntegerType.get_signless(16),
-    torch.int32: lambda: ir.IntegerType.get_signless(32),
-    torch.int64: lambda: ir.IntegerType.get_signless(64),
-}
-for _torch_name, _mlir_ctor in (
-    ("float8_e5m2", ir.Float8E5M2Type),
-    ("float8_e4m3fn", ir.Float8E4M3FNType),
-    ("float8_e5m2fnuz", ir.Float8E5M2FNUZType),
-    ("float8_e4m3fnuz", ir.Float8E4M3FNUZType),
-):
-    _torch_dt = getattr(torch, _torch_name, None)
-    if _torch_dt is not None:
-        _TORCH_DTYPE_TO_MLIR_BUILDER[_torch_dt] = _mlir_ctor.get
-del _torch_name, _mlir_ctor, _torch_dt
+if torch is not None:
+    _TORCH_DTYPE_TO_MLIR_BUILDER = {
+        torch.float16: T.f16,
+        torch.bfloat16: T.bf16,
+        torch.float32: T.f32,
+        torch.float64: T.f64,
+        torch.bool: lambda: ir.IntegerType.get_signless(1),
+        torch.uint8: lambda: ir.IntegerType.get_signless(8),
+        torch.int8: lambda: ir.IntegerType.get_signless(8),
+        torch.int16: lambda: ir.IntegerType.get_signless(16),
+        torch.int32: lambda: ir.IntegerType.get_signless(32),
+        torch.int64: lambda: ir.IntegerType.get_signless(64),
+    }
+    for _torch_name, _mlir_ctor in (
+        ("float8_e5m2", ir.Float8E5M2Type),
+        ("float8_e4m3fn", ir.Float8E4M3FNType),
+        ("float8_e5m2fnuz", ir.Float8E5M2FNUZType),
+        ("float8_e4m3fnuz", ir.Float8E4M3FNUZType),
+    ):
+        _torch_dt = getattr(torch, _torch_name, None)
+        if _torch_dt is not None:
+            _TORCH_DTYPE_TO_MLIR_BUILDER[_torch_dt] = _mlir_ctor.get
+    del _torch_name, _mlir_ctor, _torch_dt
 
 
 def torch_dtype_to_mlir_type(dtype):
+    if torch is None:
+        raise ImportError("PyTorch is required for torch tensor arguments")
     builder = _TORCH_DTYPE_TO_MLIR_BUILDER.get(dtype)
     if builder is None:
         raise TypeError(f"unsupported torch dtype for memref element type: {dtype}")
     return builder()
 
 
-@JitArgumentRegistry.register(torch.Tensor, dsl_type=Tensor)
 class TorchTensorJitArg(MemRefJitArg):
     def __init__(
         self,
-        tensor: torch.Tensor,
+        tensor: "torch.Tensor",
         assumed_align: Optional[int] = None,
         use_32bit_stride: bool = False,
         dynamic_layout: bool = True,
@@ -647,7 +654,7 @@ def from_dlpack(
 
 
 def from_torch_tensor(
-    tensor: torch.Tensor,
+    tensor: "torch.Tensor",
     *,
     assumed_align: Optional[int] = None,
     use_32bit_stride: bool = False,
@@ -668,7 +675,9 @@ def from_c_void_p(
 JitArgumentRegistry.register(bool)(Boolean)
 JitArgumentRegistry.register(int)(Int32)
 JitArgumentRegistry.register(float)(Float32)
-JitArgumentRegistry.register(torch.cuda.Stream)(Stream)
+if torch is not None:
+    JitArgumentRegistry.register(torch.Tensor, dsl_type=Tensor)(TorchTensorJitArg)
+    JitArgumentRegistry.register(torch.cuda.Stream)(Stream)
 
 JitArgumentRegistry.register_jit_arg(PointerJitArg, Pointer)
 JitArgumentRegistry.register_jit_arg(DLTensorJitArg, Tensor)

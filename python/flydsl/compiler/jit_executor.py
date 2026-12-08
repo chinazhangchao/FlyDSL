@@ -71,6 +71,11 @@ def _resolve_runtime_libs(backend: Optional[str] = None) -> List[str]:
     libs = [mlir_libs_dir / name for name in _runtime_lib_basenames(backend)]
     for lib in libs:
         if not lib.exists():
+            if os.name == "nt" and lib.name == "fly_jit_runtime.dll":
+                import sysconfig
+
+                if sysconfig.get_platform() == "win-arm64":
+                    raise RuntimeError("The Windows ARM64 wheel supports compilation only, not local HIP execution.")
             raise FileNotFoundError(f"Required JIT runtime library not found: {lib}\nPlease rebuild the project.")
     if os.name == "nt":
         from ..runtime.device_runtime.rocm import _preload_runtime_libs

@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 FlyDSL Project Contributors
 #
-# Windows counterpart of build_llvm.sh, profile amd-minimal: LLVM/MLIR with the
-# Python bindings, built by clang-cl and Ninja. clang-cl because upstream MLIR
+# Windows LLVM/MLIR build with native and AMDGPU codegen, the in-process LLD
+# linker and Python bindings, built by clang-cl and Ninja. clang-cl because upstream MLIR
 # already gives it the EH/RTTI flags its nanobind library needs (cl.exe would
 # need another LLVM patch); Ninja because it makes the obj.<lib> object
 # libraries FlyDSL's Windows build links from.
@@ -37,9 +37,11 @@ $patches = @(@($pin.required_patches) + @($pin.extensions) | Where-Object { $_ }
 $patches += @(Get-ChildItem "$repo\thirdparty\llvm-windows" -Filter *.patch | Sort-Object Name |
     ForEach-Object { $_.FullName })
 
-$vs = Enter-MsvcEnvironment
-$ClangCl = Resolve-ClangCl $ClangCl $vs
 $Python = Resolve-Python $Python
+$arch = Get-PythonArchitecture $Python
+$vs = Enter-MsvcEnvironment $arch
+$ClangCl = Resolve-ClangCl $ClangCl $vs $arch
+$hostTarget = if ($arch -eq 'arm64') { 'AArch64' } else { 'X86' }
 Invoke-Native 'Installing nanobind' { & $Python -m pip install 'nanobind==2.12.0' numpy }
 $nanobindDir = Get-NanobindDir $Python
 
@@ -74,13 +76,13 @@ Set-TypeIdFlags $BuildDir
 $cmakeArgs = @(
     '-G', 'Ninja', '-S', "$SourceDir\llvm", '-B', $BuildDir,
     "-DCMAKE_C_COMPILER=$ClangCl", "-DCMAKE_CXX_COMPILER=$ClangCl",
-    '-DLLVM_ENABLE_PROJECTS=mlir', '-DLLVM_TARGETS_TO_BUILD=X86;AMDGPU', '-DLLVM_ENABLE_RUNTIMES=',
+    '-DLLVM_ENABLE_PROJECTS=mlir;lld', "-DLLVM_TARGETS_TO_BUILD=$hostTarget;AMDGPU", '-DLLVM_ENABLE_RUNTIMES=',
     '-DCMAKE_BUILD_TYPE=Release', '-DCMAKE_CXX_STANDARD=17',
     '-DLLVM_ENABLE_ASSERTIONS=ON', '-DLLVM_INSTALL_UTILS=ON',
     '-DMLIR_ENABLE_BINDINGS_PYTHON=ON', '-DMLIR_BINDINGS_PYTHON_NB_DOMAIN=mlir',
     "-DPython3_EXECUTABLE=$Python", "-DPython_EXECUTABLE=$Python", "-Dnanobind_DIR=$nanobindDir",
     '-DBUILD_SHARED_LIBS=OFF', '-DLLVM_BUILD_LLVM_DYLIB=OFF', '-DLLVM_LINK_LLVM_DYLIB=OFF',
-    '-DMLIR_INCLUDE_TESTS=OFF'
+    '-DLLVM_INCLUDE_TESTS=OFF', '-DLLVM_INCLUDE_BENCHMARKS=OFF', '-DMLIR_INCLUDE_TESTS=OFF'
 )
 Invoke-Native 'LLVM configure' { cmake @cmakeArgs }
 Invoke-Native 'LLVM build' { cmake --build $BuildDir -j $Jobs }
